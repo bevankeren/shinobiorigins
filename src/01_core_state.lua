@@ -220,7 +220,7 @@ end
 -- SHARED CLIENT CONTEXT & CONFIGURATION TABLE
 -- ============================================================================
 local ClientCtx = {
-	Version        = "1.3",
+	Version        = "1.4",
 	Edition        = "Premium", -- "Premium" (main.lua) | "Free" (main_free.lua)
 	AllowInstaKill = true,      -- Automatically forced false in main_free.lua
 	BuildVerified  = BUILD_VERIFIED,
@@ -264,12 +264,13 @@ local S = {
 		autoM1        = true,
 		autoEquip     = "weapon",       -- "weapon" | "fists" | "off"
 		autoJutsu     = true,
-		jutsuSlots    = { ["1"] = true, ["2"] = true, ["3"] = true, ["4"] = true },
+		jutsuSlots    = { ["1"] = true, ["2"] = true, ["3"] = true, ["4"] = true, ["5"] = true, ["6"] = true, ["7"] = true, ["8"] = true, ["9"] = true },
 		autoChakra    = true,
 		chakraMinPct  = 35,
 		autoMode      = false,
 		mobPull       = false,          -- Groups netOwner mission mobs into melee range
-		physicsFinish = false,          -- Premium gated: requires verified netOwner + damage share
+		physicsFinish = false,          -- Premium gated Insta-Kill: requires verified netOwner + HP threshold + damage share
+		instaKillHpPct = 99,            -- Trigger Insta-Kill when target HP% <= this threshold (99% = after 1st hit)
 	},
 	level = {
 		enabled          = false,
@@ -355,6 +356,7 @@ local S = {
 		players       = true,
 		bosses        = true,
 		questEnemies  = true,
+		instaKillNet  = false,          -- Green highlight + tag on mobs/bosses where client is NetworkOwner
 		questGivers   = false,
 		trainingPosts = false,
 		maxDistance   = 2500,

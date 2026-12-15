@@ -220,7 +220,7 @@ end
 -- SHARED CLIENT CONTEXT & CONFIGURATION TABLE
 -- ============================================================================
 local ClientCtx = {
-	Version        = "1.3",
+	Version        = "1.4",
 	Edition        = "Premium", -- "Premium" (main.lua) | "Free" (main_free.lua)
 	AllowInstaKill = true,      -- Automatically forced false in main_free.lua
 	BuildVerified  = BUILD_VERIFIED,
@@ -264,12 +264,13 @@ local S = {
 		autoM1        = true,
 		autoEquip     = "weapon",       -- "weapon" | "fists" | "off"
 		autoJutsu     = true,
-		jutsuSlots    = { ["1"] = true, ["2"] = true, ["3"] = true, ["4"] = true },
+		jutsuSlots    = { ["1"] = true, ["2"] = true, ["3"] = true, ["4"] = true, ["5"] = true, ["6"] = true, ["7"] = true, ["8"] = true, ["9"] = true },
 		autoChakra    = true,
 		chakraMinPct  = 35,
 		autoMode      = false,
 		mobPull       = false,          -- Groups netOwner mission mobs into melee range
-		physicsFinish = false,          -- Premium gated: requires verified netOwner + damage share
+		physicsFinish = false,          -- Premium gated Insta-Kill: requires verified netOwner + HP threshold + damage share
+		instaKillHpPct = 99,            -- Trigger Insta-Kill when target HP% <= this threshold (99% = after 1st hit)
 	},
 	level = {
 		enabled          = false,
@@ -355,6 +356,7 @@ local S = {
 		players       = true,
 		bosses        = true,
 		questEnemies  = true,
+		instaKillNet  = false,          -- Green highlight + tag on mobs/bosses where client is NetworkOwner
 		questGivers   = false,
 		trainingPosts = false,
 		maxDistance   = 2500,
@@ -800,6 +802,7 @@ do
 		lastLoopT        = os.clock(),
 		swingsTotal      = 0,
 		hitsSent         = 0,
+		instaKills       = 0,
 		equippedMode     = nil,
 		blacklist        = {},
 		stuckMob         = nil,
@@ -865,19 +868,27 @@ do
 		end
 	end
 
-	-- Premium-gated Physics Finish (strictly requires verified netOwner + damage share)
+	-- Premium-gated Insta-Kill (strictly requires verified netOwner + HP threshold + damage credit)
 	local function tryPhysicsFinish(target, isBoss)
 		if not (ClientCtx.AllowInstaKill == true and S.farm.physicsFinish == true) then return false end
 		local prog = ClientCtx.Progression
 		if not prog.isOwnedByClient(target) then return false end
+		local hum = target:FindFirstChildOfClass("Humanoid")
+		if not (hum and hum.Health > 0 and hum.MaxHealth > 0) then return false end
+		local hpPct = (hum.Health / hum.MaxHealth) * 100
+		local maxHpPct = math.clamp(tonumber(S.farm.instaKillHpPct) or 99, 10, 100)
+		if hpPct > maxHpPct then return false end
 		local share = prog.getDamageShare(target)
 		local reqShare = isBoss and (tonumber(S.boss.minShare) or 0.05) or 0.001
-		if share < reqShare then return false end
+		local hasCredit = (share >= reqShare) or ((not isBoss) and hum.Health < hum.MaxHealth)
+		if not hasCredit then return false end
 		local hrp = target:FindFirstChild("HumanoidRootPart") or target.PrimaryPart
 		if not (hrp and hrp:IsA("BasePart") and not hrp.Anchored) then return false end
-		local dropY = (Workspace.FallenPartsDestroyHeight or -500) - 65
-		hrp.AssemblyLinearVelocity = Vector3.new(0, -180, 0)
+		local dropY = (Workspace.FallenPartsDestroyHeight or -500) - 85
+		hrp.CanCollide = false
+		hrp.AssemblyLinearVelocity = Vector3.new(0, -240, 0)
 		hrp.CFrame = CFrame.new(hrp.Position.X, dropY, hrp.Position.Z)
+		Combat.instaKills = (Combat.instaKills or 0) + 1
 		return true
 	end
 	Combat.tryPhysicsFinish = tryPhysicsFinish
@@ -959,30 +970,33 @@ do
 			SO.fire("melee_equip", wantEquip)
 		end
 
-		-- Auto Jutsu (respects live cooldowns, chakra, and aim_update throttle)
-		if S.farm.autoJutsu and (now - Combat.lastJutsuAt) >= 1.35 and chakraPct >= 20 then
+		-- Auto Jutsu (scans all equipped hotbar slots, validates real jutsu defs in shared/config/jutsus, skips weapons/items like kunai)
+		if S.farm.autoJutsu and (now - Combat.lastJutsuAt) >= 1.25 and chakraPct >= 15 then
 			local loadout = ClientCtx.Progression.getEquippedJutsus()
 			local jCfg = SO.sharedConfig("jutsus")
-			for slotIdx = 1, 4 do
-				if S.farm.jutsuSlots[tostring(slotIdx)] then
-					local jId = loadout[slotIdx]
-					if type(jId) == "string" and jId ~= "" then
-						local cdAt = Combat.jutsuCooldowns[jId] or 0
-						if now >= cdAt then
-							local def = (type(jCfg) == "table" and type(jCfg.get) == "function") and select(2, pcall(jCfg.get, jId)) or nil
-							local cdDur = (type(def) == "table" and tonumber(def.cooldown)) or 8.0
-							SO.fire("aim_update", { direction = aimDir, on = true })
-							local okUse = SO.fire("jutsu_use", { id = jId, direction = aimDir })
-							if okUse then
-								Combat.lastJutsuAt = now
-								Combat.jutsuCooldowns[jId] = now + cdDur + 0.55
-								task.delay(0.28, function()
-									if isAliveEpoch() then
-										SO.fire("jutsu_release", { id = jId, aim = tPos })
-										SO.fire("aim_update", { direction = aimDir, on = false })
+			if type(loadout) == "table" and type(jCfg) == "table" and type(jCfg.get) == "function" then
+				for slotIdx = 1, #loadout do
+					if S.farm.jutsuSlots[tostring(slotIdx)] ~= false then
+						local jId = loadout[slotIdx]
+						if type(jId) == "string" and jId ~= "" then
+							local okDef, def = pcall(jCfg.get, jId)
+							if okDef and type(def) == "table" then
+								local cdAt = Combat.jutsuCooldowns[jId] or 0
+								if now >= cdAt then
+									local cdDur = tonumber(def.cooldown) or 8.0
+									local okUse = SO.fire("jutsu_use", { id = jId, direction = aimDir })
+									if okUse then
+										Combat.lastJutsuAt = now
+										Combat.jutsuCooldowns[jId] = now + cdDur + 0.55
+										local relDelay = tonumber(def.windup_seconds or def.cast_time) or 0.28
+										task.delay(math.clamp(relDelay, 0.15, 0.8), function()
+											if isAliveEpoch() then
+												SO.fire("jutsu_release", { id = jId, aim = tPos })
+											end
+										end)
+										return
 									end
-								end)
-								return
+								end
 							end
 						end
 					end
@@ -990,7 +1004,7 @@ do
 			end
 		end
 
-		-- Auto M1 Combo (matches combat.luau SWING=0.36, HIT_DELAY=0.12, STEPS=5, COMBO_END=1.7)
+		-- Auto M1 Combo (matches shared/config/combat.luau SWING=0.36, HIT_DELAY=0.12, STEPS=5, COMBO_END=1.7)
 		if S.farm.autoM1 and now >= Combat.nextSwingAt and flat.Magnitude <= 10.5 then
 			pullNearbyOwnedMobs(hrp.Position, aimDir)
 			local step = Combat.comboStep
@@ -1002,7 +1016,7 @@ do
 				local hitDelay = (type(cbCfg) == "table" and tonumber(cbCfg.HIT_DELAY)) or 0.12
 				local comboEnd = (type(cbCfg) == "table" and tonumber(cbCfg.COMBO_END)) or 1.7
 				Combat.comboStep = (step >= 5) and 1 or (step + 1)
-				Combat.nextSwingAt = now + ((step >= 5) and (comboEnd * 0.55) or (swingDur + 0.05))
+				Combat.nextSwingAt = now + ((step >= 5) and (comboEnd + 0.08) or (swingDur + 0.04))
 
 				task.delay(hitDelay, function()
 					if not (isAliveEpoch() and ClientCtx.isLocalAlive()) then return end
@@ -2510,6 +2524,7 @@ do
 	-- ========================================================================
 	local espGui = nil
 	local espSlots = {}
+	local espHighlights = {}
 
 	local function ensureEspGui()
 		if espGui and espGui.Parent then return espGui end
@@ -2534,6 +2549,34 @@ do
 		for k, bb in pairs(espSlots) do
 			pcall(function() bb:Destroy() end)
 			espSlots[k] = nil
+		end
+		for k, hl in pairs(espHighlights) do
+			pcall(function() hl:Destroy() end)
+			espHighlights[k] = nil
+		end
+	end
+
+	local function setNetHighlight(model, enable)
+		local hl = espHighlights[model]
+		if enable then
+			if not hl or not hl.Parent then
+				hl = Instance.new("Highlight")
+				hl.Name = "FluffyInstaKillHL"
+				hl.FillColor = Color3.fromRGB(50, 255, 110)
+				hl.OutlineColor = Color3.fromRGB(170, 255, 195)
+				hl.FillTransparency = 0.58
+				hl.OutlineTransparency = 0
+				hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+				hl.Adornee = model
+				hl.Parent = ensureEspGui()
+				espHighlights[model] = hl
+			else
+				hl.Adornee = model
+				hl.Enabled = true
+			end
+		elseif hl then
+			pcall(function() hl:Destroy() end)
+			espHighlights[model] = nil
 		end
 	end
 
@@ -2601,8 +2644,8 @@ do
 	end
 
 	spawnLoop("EspRefresh", function()
-		if not S.esp.enabled then
-			if next(espSlots) ~= nil then clearEsp() end
+		if not S.esp.enabled and not S.esp.instaKillNet then
+			if next(espSlots) ~= nil or next(espHighlights) ~= nil then clearEsp() end
 			task.wait(0.35)
 			return
 		end
@@ -2610,13 +2653,15 @@ do
 		local myPos = myHrp and myHrp.Position
 		local maxD = tonumber(S.esp.maxDistance) or 2500
 		local active = {}
+		local activeHL = {}
+		local prog = ClientCtx.Progression
 
 		local function distStr(pos)
 			if not myPos then return "" end
 			return ("%dm"):format(math.floor((pos - myPos).Magnitude))
 		end
 
-		if S.esp.players then
+		if S.esp.enabled and S.esp.players then
 			for _, p in ipairs(Players:GetPlayers()) do
 				if p ~= LocalPlayer and p.Character then
 					local phrp = p.Character:FindFirstChild("HumanoidRootPart")
@@ -2633,42 +2678,62 @@ do
 			end
 		end
 
-		if S.esp.bosses then
+		if (S.esp.enabled and S.esp.bosses) or S.esp.instaKillNet then
 			local bf = Workspace:FindFirstChild("bosses")
 			if bf then
 				for _, b in ipairs(bf:GetChildren()) do
 					local bhrp = b:FindFirstChild("HumanoidRootPart") or b.PrimaryPart
 					local bhum = b:FindFirstChildOfClass("Humanoid")
 					if bhrp and bhum and bhum.Health > 0 then
-						local share = tonumber(b:GetAttribute("damage_" .. tostring(LocalPlayer.UserId))) or 0
-						local sub = ("HP %d/%d · %.0f%% · %s"):format(math.floor(bhum.Health), math.floor(bhum.MaxHealth), share * 100, distStr(bhrp.Position))
-						active[b] = true
-						upsertTag(b, bhrp, "[BOSS] " .. b.Name, sub, Color3.fromRGB(255, 95, 95))
+						local owned = prog and prog.isOwnedByClient(b) == true
+						if S.esp.instaKillNet and owned then
+							activeHL[b] = true
+							setNetHighlight(b, true)
+						end
+						if (S.esp.enabled and S.esp.bosses) or (S.esp.instaKillNet and owned) then
+							local share = tonumber(b:GetAttribute("damage_" .. tostring(LocalPlayer.UserId))) or 0
+							local netTag = S.esp.instaKillNet and (owned and " · NET: YOU" or " · NET: SRV") or ""
+							local col = (S.esp.instaKillNet and owned) and Color3.fromRGB(70, 255, 115) or Color3.fromRGB(255, 95, 95)
+							local title = (S.esp.instaKillNet and owned) and ("[INSTA-KILL BOSS] " .. b.Name) or ("[BOSS] " .. b.Name)
+							local sub = ("HP %d/%d · %.0f%%%s · %s"):format(math.floor(bhum.Health), math.floor(bhum.MaxHealth), share * 100, netTag, distStr(bhrp.Position))
+							active[b] = true
+							upsertTag(b, bhrp, title, sub, col)
+						end
 					end
 				end
 			end
 		end
 
-		if S.esp.questEnemies then
+		if (S.esp.enabled and S.esp.questEnemies) or S.esp.instaKillNet then
 			local qe = Workspace:FindFirstChild("quest_enemies")
 			if qe then
 				for _, m in ipairs(qe:GetChildren()) do
 					local mhrp = m:FindFirstChild("HumanoidRootPart") or m.PrimaryPart
 					local mhum = m:FindFirstChildOfClass("Humanoid")
 					if mhrp and mhum and mhum.Health > 0 and (not myPos or (mhrp.Position - myPos).Magnitude <= maxD) then
-						local mine = (m:GetAttribute("mission_owner") == LocalPlayer.UserId) or (m:GetAttribute("owner") == LocalPlayer.UserId)
-						local col = mine and Color3.fromRGB(255, 210, 80) or Color3.fromRGB(220, 150, 95)
-						local lv = tostring(m:GetAttribute("level") or "?")
-						local tag = mine and ("[MY MOB] " .. m.Name) or m.Name
-						local sub = ("Lv.%s · %d/%d · %s"):format(lv, math.floor(mhum.Health), math.floor(mhum.MaxHealth), distStr(mhrp.Position))
-						active[m] = true
-						upsertTag(m, mhrp, tag, sub, col)
+						local owned = prog and prog.isOwnedByClient(m) == true
+						if S.esp.instaKillNet and owned then
+							activeHL[m] = true
+							setNetHighlight(m, true)
+						end
+						if (S.esp.enabled and S.esp.questEnemies) or (S.esp.instaKillNet and owned) then
+							local mine = (m:GetAttribute("mission_owner") == LocalPlayer.UserId) or (m:GetAttribute("owner") == LocalPlayer.UserId)
+							local col = (S.esp.instaKillNet and owned) and Color3.fromRGB(70, 255, 115)
+								or (mine and Color3.fromRGB(255, 210, 80) or Color3.fromRGB(220, 150, 95))
+							local lv = tostring(m:GetAttribute("level") or "?")
+							local tag = (S.esp.instaKillNet and owned) and ("[INSTA-KILL] " .. m.Name)
+								or (mine and ("[MY MOB] " .. m.Name) or m.Name)
+							local netTag = S.esp.instaKillNet and (owned and " · NET: YOU" or " · NET: SRV") or ""
+							local sub = ("Lv.%s · %d/%d%s · %s"):format(lv, math.floor(mhum.Health), math.floor(mhum.MaxHealth), netTag, distStr(mhrp.Position))
+							active[m] = true
+							upsertTag(m, mhrp, tag, sub, col)
+						end
 					end
 				end
 			end
 		end
 
-		if S.esp.questGivers then
+		if S.esp.enabled and S.esp.questGivers then
 			for _, g in ipairs(CollectionService:GetTagged("quest_giver")) do
 				if g:IsA("Model") and not g:GetAttribute("leaving") then
 					local ghrp = g:FindFirstChild("HumanoidRootPart") or g.PrimaryPart
@@ -2681,7 +2746,7 @@ do
 			end
 		end
 
-		if S.esp.trainingPosts then
+		if S.esp.enabled and S.esp.trainingPosts then
 			local tp = Workspace:FindFirstChild("training_posts")
 			if tp then
 				for _, post in ipairs(tp:GetChildren()) do
@@ -2698,6 +2763,12 @@ do
 			if not active[key] or (typeof(key) == "Instance" and not key.Parent) then
 				pcall(function() bb:Destroy() end)
 				espSlots[key] = nil
+			end
+		end
+		for key, hl in pairs(espHighlights) do
+			if not activeHL[key] or (typeof(key) == "Instance" and not key.Parent) then
+				pcall(function() hl:Destroy() end)
+				espHighlights[key] = nil
 			end
 		end
 
@@ -3213,7 +3284,7 @@ do
 		local depJutsu = gbR:AddDependencyBox()
 		depJutsu:SetupDependencies({ { tgJutsu, true } })
 		depJutsu:AddDropdown("FarmJutsuSlots", {
-			Text = "Jutsu Slots", Values = { "1", "2", "3", "4" }, Default = { "1", "2", "3", "4" }, Multi = true,
+			Text = "Jutsu Slots", Values = { "1", "2", "3", "4", "5", "6", "7", "8", "9" }, Default = { "1", "2", "3", "4", "5", "6", "7", "8", "9" }, Multi = true,
 			Callback = function(v)
 				S.farm.jutsuSlots = {}
 				if type(v) == "table" then
@@ -3232,10 +3303,17 @@ do
 			Callback = function(v) S.farm.mobPull = v end,
 		})
 		if not isFreeEdition then
-			gbR:AddToggle("FarmPhysicsFinish", {
-				Text = "Physics Finish (Experimental)", Default = S.farm.physicsFinish, Risky = true,
-				Tooltip = "Premium only: drops client-owned target after damage share is met",
+			local tgIk = gbR:AddToggle("FarmPhysicsFinish", {
+				Text = "Insta-Kill", Default = S.farm.physicsFinish, Risky = true,
+				Tooltip = "Premium only: void-drops target when client is NetworkOwner and HP is below threshold",
 				Callback = function(v) S.farm.physicsFinish = v end,
+			})
+			local depIk = gbR:AddDependencyBox()
+			depIk:SetupDependencies({ { tgIk, true } })
+			depIk:AddSlider("FarmInstaKillHp", {
+				Text = "Insta-Kill HP Threshold", Default = S.farm.instaKillHpPct, Min = 10, Max = 100, Rounding = 0, Suffix = "%",
+				Tooltip = "Triggers Insta-Kill when target HP percent drops to or below this value (99% = after first hit)",
+				Callback = function(v) S.farm.instaKillHpPct = v end,
 			})
 		end
 		gbR:AddDivider("Telemetry")
@@ -3589,6 +3667,11 @@ do
 		depEsp:AddToggle("EspPosts", { Text = "Training Posts", Default = S.esp.trainingPosts, Callback = function(v) S.esp.trainingPosts = v end })
 		depEsp:AddSlider("EspMaxDist", { Text = "Max ESP Distance", Default = S.esp.maxDistance, Min = 200, Max = 5000, Rounding = 0, Suffix = "m", Callback = function(v) S.esp.maxDistance = v end })
 
+		gbR:AddToggle("EspInstaKill", {
+			Text = "Insta-Kill ESP (Green = NetOwner)", Default = S.esp.instaKillNet,
+			Tooltip = "Highlights mobs and bosses in bright green when your client owns their network physics",
+			Callback = function(v) S.esp.instaKillNet = v end,
+		})
 		gbR:AddToggle("HudRadar", { Text = "2D Minimap Radar", Default = S.hud.radar, Callback = function(v) S.hud.radar = v end })
 	end
 
@@ -3685,7 +3768,7 @@ do
 		local ac = ClientCtx.ACStats
 
 		setLbl(ui.lblFarmStatus, ("Status: %s | Target: %s"):format(tostring(ClientCtx.Combat.status), tostring(ClientCtx.Combat.targetName)))
-		setLbl(ui.lblFarmStats, ("Swings: %d | Hits: %d | Chakra: %.0f%%"):format(ClientCtx.Combat.swingsTotal, ClientCtx.Combat.hitsSent, chakraPct))
+		setLbl(ui.lblFarmStats, ("Swings: %d | Hits: %d | IK: %d | Chakra: %.0f%%"):format(ClientCtx.Combat.swingsTotal, ClientCtx.Combat.hitsSent, ClientCtx.Combat.instaKills or 0, chakraPct))
 		setLbl(ui.lblLevelStatus, ("Status: %s | Target: %s"):format(tostring(ClientCtx.TaskRunner.status), tostring(ClientCtx.TaskRunner.targetText)))
 		setLbl(ui.lblLevelStats, ("Level: %d | Stat Pts: %d | Missions/hr: %d/%d"):format(lvl, prog.getStatPoints(), ac.missionsPerHr, S.level.maxMissionsPerHr))
 		setLbl(ui.lblBossStatus, ("Status: %s | Target: %s"):format(tostring(ClientCtx.TaskRunner.bossStatus), tostring(ClientCtx.TaskRunner.bossTarget)))

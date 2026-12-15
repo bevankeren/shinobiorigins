@@ -211,6 +211,7 @@ do
 	-- ========================================================================
 	local espGui = nil
 	local espSlots = {}
+	local espHighlights = {}
 
 	local function ensureEspGui()
 		if espGui and espGui.Parent then return espGui end
@@ -235,6 +236,34 @@ do
 		for k, bb in pairs(espSlots) do
 			pcall(function() bb:Destroy() end)
 			espSlots[k] = nil
+		end
+		for k, hl in pairs(espHighlights) do
+			pcall(function() hl:Destroy() end)
+			espHighlights[k] = nil
+		end
+	end
+
+	local function setNetHighlight(model, enable)
+		local hl = espHighlights[model]
+		if enable then
+			if not hl or not hl.Parent then
+				hl = Instance.new("Highlight")
+				hl.Name = "FluffyInstaKillHL"
+				hl.FillColor = Color3.fromRGB(50, 255, 110)
+				hl.OutlineColor = Color3.fromRGB(170, 255, 195)
+				hl.FillTransparency = 0.58
+				hl.OutlineTransparency = 0
+				hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+				hl.Adornee = model
+				hl.Parent = ensureEspGui()
+				espHighlights[model] = hl
+			else
+				hl.Adornee = model
+				hl.Enabled = true
+			end
+		elseif hl then
+			pcall(function() hl:Destroy() end)
+			espHighlights[model] = nil
 		end
 	end
 
@@ -302,8 +331,8 @@ do
 	end
 
 	spawnLoop("EspRefresh", function()
-		if not S.esp.enabled then
-			if next(espSlots) ~= nil then clearEsp() end
+		if not S.esp.enabled and not S.esp.instaKillNet then
+			if next(espSlots) ~= nil or next(espHighlights) ~= nil then clearEsp() end
 			task.wait(0.35)
 			return
 		end
@@ -311,13 +340,15 @@ do
 		local myPos = myHrp and myHrp.Position
 		local maxD = tonumber(S.esp.maxDistance) or 2500
 		local active = {}
+		local activeHL = {}
+		local prog = ClientCtx.Progression
 
 		local function distStr(pos)
 			if not myPos then return "" end
 			return ("%dm"):format(math.floor((pos - myPos).Magnitude))
 		end
 
-		if S.esp.players then
+		if S.esp.enabled and S.esp.players then
 			for _, p in ipairs(Players:GetPlayers()) do
 				if p ~= LocalPlayer and p.Character then
 					local phrp = p.Character:FindFirstChild("HumanoidRootPart")
@@ -334,42 +365,62 @@ do
 			end
 		end
 
-		if S.esp.bosses then
+		if (S.esp.enabled and S.esp.bosses) or S.esp.instaKillNet then
 			local bf = Workspace:FindFirstChild("bosses")
 			if bf then
 				for _, b in ipairs(bf:GetChildren()) do
 					local bhrp = b:FindFirstChild("HumanoidRootPart") or b.PrimaryPart
 					local bhum = b:FindFirstChildOfClass("Humanoid")
 					if bhrp and bhum and bhum.Health > 0 then
-						local share = tonumber(b:GetAttribute("damage_" .. tostring(LocalPlayer.UserId))) or 0
-						local sub = ("HP %d/%d · %.0f%% · %s"):format(math.floor(bhum.Health), math.floor(bhum.MaxHealth), share * 100, distStr(bhrp.Position))
-						active[b] = true
-						upsertTag(b, bhrp, "[BOSS] " .. b.Name, sub, Color3.fromRGB(255, 95, 95))
+						local owned = prog and prog.isOwnedByClient(b) == true
+						if S.esp.instaKillNet and owned then
+							activeHL[b] = true
+							setNetHighlight(b, true)
+						end
+						if (S.esp.enabled and S.esp.bosses) or (S.esp.instaKillNet and owned) then
+							local share = tonumber(b:GetAttribute("damage_" .. tostring(LocalPlayer.UserId))) or 0
+							local netTag = S.esp.instaKillNet and (owned and " · NET: YOU" or " · NET: SRV") or ""
+							local col = (S.esp.instaKillNet and owned) and Color3.fromRGB(70, 255, 115) or Color3.fromRGB(255, 95, 95)
+							local title = (S.esp.instaKillNet and owned) and ("[INSTA-KILL BOSS] " .. b.Name) or ("[BOSS] " .. b.Name)
+							local sub = ("HP %d/%d · %.0f%%%s · %s"):format(math.floor(bhum.Health), math.floor(bhum.MaxHealth), share * 100, netTag, distStr(bhrp.Position))
+							active[b] = true
+							upsertTag(b, bhrp, title, sub, col)
+						end
 					end
 				end
 			end
 		end
 
-		if S.esp.questEnemies then
+		if (S.esp.enabled and S.esp.questEnemies) or S.esp.instaKillNet then
 			local qe = Workspace:FindFirstChild("quest_enemies")
 			if qe then
 				for _, m in ipairs(qe:GetChildren()) do
 					local mhrp = m:FindFirstChild("HumanoidRootPart") or m.PrimaryPart
 					local mhum = m:FindFirstChildOfClass("Humanoid")
 					if mhrp and mhum and mhum.Health > 0 and (not myPos or (mhrp.Position - myPos).Magnitude <= maxD) then
-						local mine = (m:GetAttribute("mission_owner") == LocalPlayer.UserId) or (m:GetAttribute("owner") == LocalPlayer.UserId)
-						local col = mine and Color3.fromRGB(255, 210, 80) or Color3.fromRGB(220, 150, 95)
-						local lv = tostring(m:GetAttribute("level") or "?")
-						local tag = mine and ("[MY MOB] " .. m.Name) or m.Name
-						local sub = ("Lv.%s · %d/%d · %s"):format(lv, math.floor(mhum.Health), math.floor(mhum.MaxHealth), distStr(mhrp.Position))
-						active[m] = true
-						upsertTag(m, mhrp, tag, sub, col)
+						local owned = prog and prog.isOwnedByClient(m) == true
+						if S.esp.instaKillNet and owned then
+							activeHL[m] = true
+							setNetHighlight(m, true)
+						end
+						if (S.esp.enabled and S.esp.questEnemies) or (S.esp.instaKillNet and owned) then
+							local mine = (m:GetAttribute("mission_owner") == LocalPlayer.UserId) or (m:GetAttribute("owner") == LocalPlayer.UserId)
+							local col = (S.esp.instaKillNet and owned) and Color3.fromRGB(70, 255, 115)
+								or (mine and Color3.fromRGB(255, 210, 80) or Color3.fromRGB(220, 150, 95))
+							local lv = tostring(m:GetAttribute("level") or "?")
+							local tag = (S.esp.instaKillNet and owned) and ("[INSTA-KILL] " .. m.Name)
+								or (mine and ("[MY MOB] " .. m.Name) or m.Name)
+							local netTag = S.esp.instaKillNet and (owned and " · NET: YOU" or " · NET: SRV") or ""
+							local sub = ("Lv.%s · %d/%d%s · %s"):format(lv, math.floor(mhum.Health), math.floor(mhum.MaxHealth), netTag, distStr(mhrp.Position))
+							active[m] = true
+							upsertTag(m, mhrp, tag, sub, col)
+						end
 					end
 				end
 			end
 		end
 
-		if S.esp.questGivers then
+		if S.esp.enabled and S.esp.questGivers then
 			for _, g in ipairs(CollectionService:GetTagged("quest_giver")) do
 				if g:IsA("Model") and not g:GetAttribute("leaving") then
 					local ghrp = g:FindFirstChild("HumanoidRootPart") or g.PrimaryPart
@@ -382,7 +433,7 @@ do
 			end
 		end
 
-		if S.esp.trainingPosts then
+		if S.esp.enabled and S.esp.trainingPosts then
 			local tp = Workspace:FindFirstChild("training_posts")
 			if tp then
 				for _, post in ipairs(tp:GetChildren()) do
@@ -399,6 +450,12 @@ do
 			if not active[key] or (typeof(key) == "Instance" and not key.Parent) then
 				pcall(function() bb:Destroy() end)
 				espSlots[key] = nil
+			end
+		end
+		for key, hl in pairs(espHighlights) do
+			if not activeHL[key] or (typeof(key) == "Instance" and not key.Parent) then
+				pcall(function() hl:Destroy() end)
+				espHighlights[key] = nil
 			end
 		end
 

@@ -151,7 +151,7 @@ do
 		local depJutsu = gbR:AddDependencyBox()
 		depJutsu:SetupDependencies({ { tgJutsu, true } })
 		depJutsu:AddDropdown("FarmJutsuSlots", {
-			Text = "Jutsu Slots", Values = { "1", "2", "3", "4" }, Default = { "1", "2", "3", "4" }, Multi = true,
+			Text = "Jutsu Slots", Values = { "1", "2", "3", "4", "5", "6", "7", "8", "9" }, Default = { "1", "2", "3", "4", "5", "6", "7", "8", "9" }, Multi = true,
 			Callback = function(v)
 				S.farm.jutsuSlots = {}
 				if type(v) == "table" then
@@ -170,10 +170,17 @@ do
 			Callback = function(v) S.farm.mobPull = v end,
 		})
 		if not isFreeEdition then
-			gbR:AddToggle("FarmPhysicsFinish", {
-				Text = "Physics Finish (Experimental)", Default = S.farm.physicsFinish, Risky = true,
-				Tooltip = "Premium only: drops client-owned target after damage share is met",
+			local tgIk = gbR:AddToggle("FarmPhysicsFinish", {
+				Text = "Insta-Kill", Default = S.farm.physicsFinish, Risky = true,
+				Tooltip = "Premium only: void-drops target when client is NetworkOwner and HP is below threshold",
 				Callback = function(v) S.farm.physicsFinish = v end,
+			})
+			local depIk = gbR:AddDependencyBox()
+			depIk:SetupDependencies({ { tgIk, true } })
+			depIk:AddSlider("FarmInstaKillHp", {
+				Text = "Insta-Kill HP Threshold", Default = S.farm.instaKillHpPct, Min = 10, Max = 100, Rounding = 0, Suffix = "%",
+				Tooltip = "Triggers Insta-Kill when target HP percent drops to or below this value (99% = after first hit)",
+				Callback = function(v) S.farm.instaKillHpPct = v end,
 			})
 		end
 		gbR:AddDivider("Telemetry")
@@ -527,6 +534,11 @@ do
 		depEsp:AddToggle("EspPosts", { Text = "Training Posts", Default = S.esp.trainingPosts, Callback = function(v) S.esp.trainingPosts = v end })
 		depEsp:AddSlider("EspMaxDist", { Text = "Max ESP Distance", Default = S.esp.maxDistance, Min = 200, Max = 5000, Rounding = 0, Suffix = "m", Callback = function(v) S.esp.maxDistance = v end })
 
+		gbR:AddToggle("EspInstaKill", {
+			Text = "Insta-Kill ESP (Green = NetOwner)", Default = S.esp.instaKillNet,
+			Tooltip = "Highlights mobs and bosses in bright green when your client owns their network physics",
+			Callback = function(v) S.esp.instaKillNet = v end,
+		})
 		gbR:AddToggle("HudRadar", { Text = "2D Minimap Radar", Default = S.hud.radar, Callback = function(v) S.hud.radar = v end })
 	end
 
@@ -623,7 +635,7 @@ do
 		local ac = ClientCtx.ACStats
 
 		setLbl(ui.lblFarmStatus, ("Status: %s | Target: %s"):format(tostring(ClientCtx.Combat.status), tostring(ClientCtx.Combat.targetName)))
-		setLbl(ui.lblFarmStats, ("Swings: %d | Hits: %d | Chakra: %.0f%%"):format(ClientCtx.Combat.swingsTotal, ClientCtx.Combat.hitsSent, chakraPct))
+		setLbl(ui.lblFarmStats, ("Swings: %d | Hits: %d | IK: %d | Chakra: %.0f%%"):format(ClientCtx.Combat.swingsTotal, ClientCtx.Combat.hitsSent, ClientCtx.Combat.instaKills or 0, chakraPct))
 		setLbl(ui.lblLevelStatus, ("Status: %s | Target: %s"):format(tostring(ClientCtx.TaskRunner.status), tostring(ClientCtx.TaskRunner.targetText)))
 		setLbl(ui.lblLevelStats, ("Level: %d | Stat Pts: %d | Missions/hr: %d/%d"):format(lvl, prog.getStatPoints(), ac.missionsPerHr, S.level.maxMissionsPerHr))
 		setLbl(ui.lblBossStatus, ("Status: %s | Target: %s"):format(tostring(ClientCtx.TaskRunner.bossStatus), tostring(ClientCtx.TaskRunner.bossTarget)))

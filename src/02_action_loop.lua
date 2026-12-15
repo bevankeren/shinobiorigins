@@ -15,6 +15,7 @@ do
 		lastLoopT        = os.clock(),
 		swingsTotal      = 0,
 		hitsSent         = 0,
+		instaKills       = 0,
 		equippedMode     = nil,
 		blacklist        = {},
 		stuckMob         = nil,
@@ -80,19 +81,27 @@ do
 		end
 	end
 
-	-- Premium-gated Physics Finish (strictly requires verified netOwner + damage share)
+	-- Premium-gated Insta-Kill (strictly requires verified netOwner + HP threshold + damage credit)
 	local function tryPhysicsFinish(target, isBoss)
 		if not (ClientCtx.AllowInstaKill == true and S.farm.physicsFinish == true) then return false end
 		local prog = ClientCtx.Progression
 		if not prog.isOwnedByClient(target) then return false end
+		local hum = target:FindFirstChildOfClass("Humanoid")
+		if not (hum and hum.Health > 0 and hum.MaxHealth > 0) then return false end
+		local hpPct = (hum.Health / hum.MaxHealth) * 100
+		local maxHpPct = math.clamp(tonumber(S.farm.instaKillHpPct) or 99, 10, 100)
+		if hpPct > maxHpPct then return false end
 		local share = prog.getDamageShare(target)
 		local reqShare = isBoss and (tonumber(S.boss.minShare) or 0.05) or 0.001
-		if share < reqShare then return false end
+		local hasCredit = (share >= reqShare) or ((not isBoss) and hum.Health < hum.MaxHealth)
+		if not hasCredit then return false end
 		local hrp = target:FindFirstChild("HumanoidRootPart") or target.PrimaryPart
 		if not (hrp and hrp:IsA("BasePart") and not hrp.Anchored) then return false end
-		local dropY = (Workspace.FallenPartsDestroyHeight or -500) - 65
-		hrp.AssemblyLinearVelocity = Vector3.new(0, -180, 0)
+		local dropY = (Workspace.FallenPartsDestroyHeight or -500) - 85
+		hrp.CanCollide = false
+		hrp.AssemblyLinearVelocity = Vector3.new(0, -240, 0)
 		hrp.CFrame = CFrame.new(hrp.Position.X, dropY, hrp.Position.Z)
+		Combat.instaKills = (Combat.instaKills or 0) + 1
 		return true
 	end
 	Combat.tryPhysicsFinish = tryPhysicsFinish
@@ -174,30 +183,33 @@ do
 			SO.fire("melee_equip", wantEquip)
 		end
 
-		-- Auto Jutsu (respects live cooldowns, chakra, and aim_update throttle)
-		if S.farm.autoJutsu and (now - Combat.lastJutsuAt) >= 1.35 and chakraPct >= 20 then
+		-- Auto Jutsu (scans all equipped hotbar slots, validates real jutsu defs in shared/config/jutsus, skips weapons/items like kunai)
+		if S.farm.autoJutsu and (now - Combat.lastJutsuAt) >= 1.25 and chakraPct >= 15 then
 			local loadout = ClientCtx.Progression.getEquippedJutsus()
 			local jCfg = SO.sharedConfig("jutsus")
-			for slotIdx = 1, 4 do
-				if S.farm.jutsuSlots[tostring(slotIdx)] then
-					local jId = loadout[slotIdx]
-					if type(jId) == "string" and jId ~= "" then
-						local cdAt = Combat.jutsuCooldowns[jId] or 0
-						if now >= cdAt then
-							local def = (type(jCfg) == "table" and type(jCfg.get) == "function") and select(2, pcall(jCfg.get, jId)) or nil
-							local cdDur = (type(def) == "table" and tonumber(def.cooldown)) or 8.0
-							SO.fire("aim_update", { direction = aimDir, on = true })
-							local okUse = SO.fire("jutsu_use", { id = jId, direction = aimDir })
-							if okUse then
-								Combat.lastJutsuAt = now
-								Combat.jutsuCooldowns[jId] = now + cdDur + 0.55
-								task.delay(0.28, function()
-									if isAliveEpoch() then
-										SO.fire("jutsu_release", { id = jId, aim = tPos })
-										SO.fire("aim_update", { direction = aimDir, on = false })
+			if type(loadout) == "table" and type(jCfg) == "table" and type(jCfg.get) == "function" then
+				for slotIdx = 1, #loadout do
+					if S.farm.jutsuSlots[tostring(slotIdx)] ~= false then
+						local jId = loadout[slotIdx]
+						if type(jId) == "string" and jId ~= "" then
+							local okDef, def = pcall(jCfg.get, jId)
+							if okDef and type(def) == "table" then
+								local cdAt = Combat.jutsuCooldowns[jId] or 0
+								if now >= cdAt then
+									local cdDur = tonumber(def.cooldown) or 8.0
+									local okUse = SO.fire("jutsu_use", { id = jId, direction = aimDir })
+									if okUse then
+										Combat.lastJutsuAt = now
+										Combat.jutsuCooldowns[jId] = now + cdDur + 0.55
+										local relDelay = tonumber(def.windup_seconds or def.cast_time) or 0.28
+										task.delay(math.clamp(relDelay, 0.15, 0.8), function()
+											if isAliveEpoch() then
+												SO.fire("jutsu_release", { id = jId, aim = tPos })
+											end
+										end)
+										return
 									end
-								end)
-								return
+								end
 							end
 						end
 					end
@@ -205,7 +217,7 @@ do
 			end
 		end
 
-		-- Auto M1 Combo (matches combat.luau SWING=0.36, HIT_DELAY=0.12, STEPS=5, COMBO_END=1.7)
+		-- Auto M1 Combo (matches shared/config/combat.luau SWING=0.36, HIT_DELAY=0.12, STEPS=5, COMBO_END=1.7)
 		if S.farm.autoM1 and now >= Combat.nextSwingAt and flat.Magnitude <= 10.5 then
 			pullNearbyOwnedMobs(hrp.Position, aimDir)
 			local step = Combat.comboStep
@@ -217,7 +229,7 @@ do
 				local hitDelay = (type(cbCfg) == "table" and tonumber(cbCfg.HIT_DELAY)) or 0.12
 				local comboEnd = (type(cbCfg) == "table" and tonumber(cbCfg.COMBO_END)) or 1.7
 				Combat.comboStep = (step >= 5) and 1 or (step + 1)
-				Combat.nextSwingAt = now + ((step >= 5) and (comboEnd * 0.55) or (swingDur + 0.05))
+				Combat.nextSwingAt = now + ((step >= 5) and (comboEnd + 0.08) or (swingDur + 0.04))
 
 				task.delay(hitDelay, function()
 					if not (isAliveEpoch() and ClientCtx.isLocalAlive()) then return end

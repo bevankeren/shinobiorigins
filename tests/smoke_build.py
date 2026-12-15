@@ -5,7 +5,7 @@ MAIN = (ROOT / "main.lua").read_text(encoding="utf-8")
 FREE = (ROOT / "main_free.lua").read_text(encoding="utf-8")
 UI   = (ROOT / "src" / "10_ui_builder.lua").read_text(encoding="utf-8")
 
-assert 'Version        = "1.3"' in MAIN, "Missing Version 1.3 in main.lua"
+assert 'Version        = "1.4"' in MAIN, "Missing Version 1.4 in main.lua"
 assert 'Edition        = "Premium"' in MAIN, "Missing Premium Edition in main.lua"
 assert 'AllowInstaKill = true' in MAIN, "Missing AllowInstaKill=true in main.lua"
 assert 'Edition        = "Free"' in FREE, "Missing Free Edition in main_free.lua"
@@ -18,4 +18,4 @@ for m in re.finditer(r'Tooltip\s*=\s*"([^"]*)"', UI):
     tip = m.group(1)
     assert "<" not in tip and "&" not in tip, f"Unsafe RichText char in Tooltip: {tip}"
 
-print("PASS: shinobiorigins v1.3 Premium + Free bundles, Version Guard & Tooltip RichText safety OK")
+print("PASS: shinobiorigins v1.4 Premium + Free bundles, Version Guard & Tooltip RichText safety OK")
