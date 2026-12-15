@@ -21,6 +21,9 @@ do
 		stuckMob         = nil,
 		stuckSince       = 0,
 		stuckStartHp     = 0,
+		followTarget     = nil,
+		followOpts       = nil,
+		followUntil      = 0,
 	}
 	ClientCtx.Combat = Combat
 
@@ -145,9 +148,14 @@ do
 		local hrp = ClientCtx.getHRP(ch)
 		if not (ch and hrp and target and target.Parent) then return end
 
-		-- Pause rotation while defending (Auto Parry) or stunned/ragdolled
+		-- Pause rotation only while actively blocking, casting a jutsu, or stunned/ragdolled
 		local tr = ClientCtx.TimingRuntime
-		if tr and (tr.blocking or now < (tr.defendingUntil or 0)) then return end
+		if tr and tr.blocking then return end
+		local jm = SO.getClientJutsus()
+		if jm and type(jm.busy) == "function" then
+			local okB, isBusy = pcall(jm.busy)
+			if okB and isBusy then return end
+		end
 		local srvNow = Workspace:GetServerTimeNow()
 		local stunUntil = tonumber(ch:GetAttribute("stun_until")) or 0
 		local ragUntil = tonumber(ch:GetAttribute("ragdoll_until")) or 0
@@ -183,10 +191,11 @@ do
 			SO.fire("melee_equip", wantEquip)
 		end
 
-		-- Auto Jutsu (scans all equipped hotbar slots, validates real jutsu defs in shared/config/jutsus, skips weapons/items like kunai)
-		if S.farm.autoJutsu and (now - Combat.lastJutsuAt) >= 1.25 and chakraPct >= 15 then
+		-- Native Auto Jutsu via state.use_slot(slotIdx): plays real hand signs, VFX, hold/channel timing & HUD cooldowns
+		if S.farm.autoJutsu and (now - Combat.lastJutsuAt) >= 1.15 and chakraPct >= 15 then
 			local loadout = ClientCtx.Progression.getEquippedJutsus()
 			local jCfg = SO.sharedConfig("jutsus")
+			local st = SO.getUIState()
 			if type(loadout) == "table" and type(jCfg) == "table" and type(jCfg.get) == "function" then
 				for slotIdx = 1, #loadout do
 					if S.farm.jutsuSlots[tostring(slotIdx)] ~= false then
@@ -197,16 +206,27 @@ do
 								local cdAt = Combat.jutsuCooldowns[jId] or 0
 								if now >= cdAt then
 									local cdDur = tonumber(def.cooldown) or 8.0
-									local okUse = SO.fire("jutsu_use", { id = jId, direction = aimDir })
-									if okUse then
+									-- Face target cleanly before native cast
+									local lookPos = Vector3.new(tPos.X, hrp.Position.Y, tPos.Z)
+									if (lookPos - hrp.Position).Magnitude > 0.1 then
+										hrp.CFrame = CFrame.lookAt(hrp.Position, lookPos)
+									end
+									local fired = false
+									if st and type(st.use_slot) == "function" then
+										local okU, resU = pcall(st.use_slot, slotIdx)
+										fired = okU and (resU ~= false)
+									else
+										fired = SO.fire("jutsu_use", { id = jId, direction = aimDir })
+										if fired then
+											local relDelay = tonumber(def.windup_seconds or def.cast_time) or 0.28
+											task.delay(math.clamp(relDelay, 0.15, 0.8), function()
+												if isAliveEpoch() then SO.fire("jutsu_release", { id = jId, aim = tPos }) end
+											end)
+										end
+									end
+									if fired then
 										Combat.lastJutsuAt = now
-										Combat.jutsuCooldowns[jId] = now + cdDur + 0.55
-										local relDelay = tonumber(def.windup_seconds or def.cast_time) or 0.28
-										task.delay(math.clamp(relDelay, 0.15, 0.8), function()
-											if isAliveEpoch() then
-												SO.fire("jutsu_release", { id = jId, aim = tPos })
-											end
-										end)
+										Combat.jutsuCooldowns[jId] = now + cdDur + 0.45
 										return
 									end
 								end
@@ -217,39 +237,92 @@ do
 			end
 		end
 
-		-- Auto M1 Combo (matches shared/config/combat.luau SWING=0.36, HIT_DELAY=0.12, STEPS=5, COMBO_END=1.7)
-		if S.farm.autoM1 and now >= Combat.nextSwingAt and flat.Magnitude <= 10.5 then
+		-- Native Auto M1 Combo via client/combat.attack(true): seamless animations, sounds, lunge & exact server-synced combo cadence
+		if S.farm.autoM1 and flat.Magnitude <= 10.5 then
 			pullNearbyOwnedMobs(hrp.Position, aimDir)
-			local step = Combat.comboStep
-			local okAtk = SO.fire("melee_attack", { step = step, move = "normal" })
-			if okAtk then
-				Combat.swingsTotal = Combat.swingsTotal + 1
-				local cbCfg = SO.sharedConfig("combat")
-				local swingDur = (type(cbCfg) == "table" and tonumber(cbCfg.SWING)) or 0.36
-				local hitDelay = (type(cbCfg) == "table" and tonumber(cbCfg.HIT_DELAY)) or 0.12
-				local comboEnd = (type(cbCfg) == "table" and tonumber(cbCfg.COMBO_END)) or 1.7
-				Combat.comboStep = (step >= 5) and 1 or (step + 1)
-				Combat.nextSwingAt = now + ((step >= 5) and (comboEnd + 0.08) or (swingDur + 0.04))
-
-				task.delay(hitDelay, function()
-					if not (isAliveEpoch() and ClientCtx.isLocalAlive()) then return end
-					local curHrp = ClientCtx.getHRP()
-					if not curHrp then return end
-					local hits = collectMeleeTargets(curHrp.Position, target)
-					if #hits > 0 then
-						if SO.fire("melee_hit", { step = step, targets = hits }) then
-							Combat.hitsSent = Combat.hitsSent + #hits
-						end
+			local cm = SO.getClientCombat()
+			if cm and type(cm.attack) == "function" then
+				if now >= Combat.nextSwingAt then
+					local okAtk, resAtk = pcall(cm.attack, true)
+					if okAtk then
+						Combat.swingsTotal = Combat.swingsTotal + 1
+						Combat.hitsSent = Combat.hitsSent + 1
+						Combat.nextSwingAt = now + 0.18
 					end
-				end)
+				end
+			elseif now >= Combat.nextSwingAt then
+				local step = Combat.comboStep
+				local okAtk = SO.fire("melee_attack", { step = step, move = "normal" })
+				if okAtk then
+					Combat.swingsTotal = Combat.swingsTotal + 1
+					local cbCfg = SO.sharedConfig("combat")
+					local swingDur = (type(cbCfg) == "table" and tonumber(cbCfg.SWING)) or 0.36
+					local hitDelay = (type(cbCfg) == "table" and tonumber(cbCfg.HIT_DELAY)) or 0.12
+					local comboEnd = (type(cbCfg) == "table" and tonumber(cbCfg.COMBO_END)) or 1.7
+					Combat.comboStep = (step >= 5) and 1 or (step + 1)
+					Combat.nextSwingAt = now + ((step >= 5) and (comboEnd + 0.08) or (swingDur + 0.04))
+
+					task.delay(hitDelay, function()
+						if not (isAliveEpoch() and ClientCtx.isLocalAlive()) then return end
+						local curHrp = ClientCtx.getHRP()
+						if not curHrp then return end
+						local hits = collectMeleeTargets(curHrp.Position, target)
+						if #hits > 0 then
+							if SO.fire("melee_hit", { step = step, targets = hits }) then
+								Combat.hitsSent = Combat.hitsSent + #hits
+							end
+						end
+					end)
+				end
 			end
 		end
 	end
 
+	-- Full-FPS Heartbeat smooth close-range positioning (eliminates 30Hz CFrame stutter)
+	regConn(RunService.Heartbeat:Connect(function(dt)
+		if not isAliveEpoch() or isGuardPaused() or not ClientCtx.isLocalAlive() then return end
+		local now = os.clock()
+		if now > (Combat.followUntil or 0) then return end
+		local target = Combat.followTarget
+		if not (target and target.Parent and ClientCtx.Progression.isAliveModel(target)) then return end
+		if Combat.chargingChakra then return end
+		local jm = SO.getClientJutsus()
+		if jm and type(jm.busy) == "function" then
+			local okB, isBusy = pcall(jm.busy)
+			if okB and isBusy then return end
+		end
+		local ch = ClientCtx.getChar()
+		local hrp = ClientCtx.getHRP(ch)
+		if not (ch and hrp) then return end
+		local desiredCF = Combat.computeTargetCF(target, math.clamp(dt, 0.005, 0.05), Combat.followOpts)
+		if not desiredCF then return end
+		local flatToGoal = Vector3.new(desiredCF.Position.X - hrp.Position.X, 0, desiredCF.Position.Z - hrp.Position.Z)
+		local horizDist = flatToGoal.Magnitude
+		if horizDist > 26 then return end
+		local tPos = ClientCtx.Progression.getModelPos(target)
+		if horizDist > 0.35 then
+			local attachSpd = math.clamp(tonumber(Combat.followOpts and Combat.followOpts.attachSpeed) or tonumber(S.farm.attachSpeed) or 75, 24, AC_LIMITS.movement.safeGlideMax)
+			local step = math.min(horizDist, attachSpd * math.clamp(dt, 0.005, 0.05))
+			local dir = flatToGoal.Unit
+			local nx = hrp.Position.X + dir.X * step
+			local nz = hrp.Position.Z + dir.Z * step
+			local ny = tPos and (hrp.Position.Y + math.clamp(tPos.Y - hrp.Position.Y, -1.6, 1.6)) or hrp.Position.Y
+			local nextPos = Vector3.new(nx, ny, nz)
+			local look = tPos and Vector3.new(tPos.X, nextPos.Y, tPos.Z) or (nextPos + dir)
+			hrp.AssemblyLinearVelocity = Vector3.zero
+			hrp.CFrame = CFrame.lookAt(nextPos, look)
+		elseif tPos then
+			local look = Vector3.new(tPos.X, hrp.Position.Y, tPos.Z)
+			if (look - hrp.Position).Magnitude > 0.1 then
+				hrp.CFrame = CFrame.lookAt(hrp.Position, look)
+			end
+		end
+	end))
+
 	function Combat.engageTargetStep(target, dt, isActiveFn, posOpts, isBoss)
 		if not (target and target.Parent and ClientCtx.isLocalAlive()) then return end
 		local tr = ClientCtx.TimingRuntime
-		if tr and (tr.blocking or os.clock() < (tr.defendingUntil or 0)) then
+		if tr and tr.blocking then
 			Combat.status = "Defending"
 			return
 		end
@@ -269,6 +342,7 @@ do
 		local horizDist = flatToGoal.Magnitude
 
 		if horizDist > 26 then
+			Combat.followUntil = 0
 			stopChakraCharge()
 			Combat.status = "Gliding -> " .. target.Name
 			ClientCtx.moveToPos(desiredCF.Position, 12, function()
@@ -276,28 +350,11 @@ do
 				if not ClientCtx.Progression.isAliveModel(target) then return true end
 				return false
 			end)
-		elseif horizDist > 0.45 then
-			Combat.status = "Fighting -> " .. target.Name
-			local attachSpd = math.clamp(tonumber(posOpts and posOpts.attachSpeed) or tonumber(S.farm.attachSpeed) or 75, 24, AC_LIMITS.movement.safeGlideMax)
-			local step = math.min(horizDist, attachSpd * dt, 1.8)
-			local dir = flatToGoal.Unit
-			local nx = hrp.Position.X + dir.X * step
-			local nz = hrp.Position.Z + dir.Z * step
-			local tPos = ClientCtx.Progression.getModelPos(target)
-			local ny = tPos and (hrp.Position.Y + math.clamp(tPos.Y - hrp.Position.Y, -2.0, 2.0)) or hrp.Position.Y
-			local nextPos = Vector3.new(nx, ny, nz)
-			local look = tPos and Vector3.new(tPos.X, nextPos.Y, tPos.Z) or (nextPos + dir)
-			hrp.AssemblyLinearVelocity = Vector3.zero
-			hrp.CFrame = CFrame.lookAt(nextPos, look)
 		else
 			Combat.status = "Fighting -> " .. target.Name
-			local tPos = ClientCtx.Progression.getModelPos(target)
-			if tPos then
-				local look = Vector3.new(tPos.X, hrp.Position.Y, tPos.Z)
-				if (look - hrp.Position).Magnitude > 0.1 then
-					hrp.CFrame = CFrame.lookAt(hrp.Position, look)
-				end
-			end
+			Combat.followTarget = target
+			Combat.followOpts = posOpts
+			Combat.followUntil = os.clock() + 0.25
 		end
 
 		local tPos = ClientCtx.Progression.getModelPos(target)

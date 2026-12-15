@@ -57,7 +57,7 @@ do
 		local now = os.clock()
 		local cbCfg = SO.sharedConfig("combat")
 		local blockCd = (type(cbCfg) == "table" and tonumber(cbCfg.BLOCK_COOLDOWN)) or 1.0
-		if (now - TimingRuntime.lastBlockAt) < (blockCd * 0.85) then return end
+		if (now - TimingRuntime.lastBlockAt) < (blockCd * 1.35) then return end
 
 		local myHrp = ClientCtx.getHRP()
 		local aPos = ClientCtx.Progression.getModelPos(attackerModel)
@@ -75,9 +75,9 @@ do
 			)
 		end
 
-		local holdSec = 0.28
+		local holdSec = 0.24
 		TimingRuntime.lastBlockAt = now + delaySec
-		TimingRuntime.defendingUntil = math.max(TimingRuntime.defendingUntil, now + delaySec + holdSec + 0.08)
+		TimingRuntime.defendingUntil = math.max(TimingRuntime.defendingUntil, now + delaySec + holdSec)
 
 		task.delay(delaySec, function()
 			if not (S.parry.enabled and isAliveEpoch() and ClientCtx.isLocalAlive()) then return end
@@ -93,7 +93,13 @@ do
 				end
 			end
 
-			local ok = SO.fire("melee_block", true)
+			local cm = SO.getClientCombat()
+			local ok = false
+			if cm and type(cm.block) == "function" then
+				ok = pcall(cm.block, true)
+			else
+				ok = SO.fire("melee_block", true)
+			end
 			if not ok then return end
 			TimingRuntime.blocking = true
 			recordReaction(delaySec)
@@ -111,7 +117,12 @@ do
 			task.delay(holdSec, function()
 				if isAliveEpoch() and blockSeq == mySeq and TimingRuntime.blocking then
 					TimingRuntime.blocking = false
-					SO.fire("melee_block", false)
+					local curCm = SO.getClientCombat()
+					if curCm and type(curCm.block) == "function" then
+						pcall(curCm.block, false)
+					else
+						SO.fire("melee_block", false)
+					end
 				end
 			end)
 		end)

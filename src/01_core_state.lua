@@ -220,7 +220,7 @@ end
 -- SHARED CLIENT CONTEXT & CONFIGURATION TABLE
 -- ============================================================================
 local ClientCtx = {
-	Version        = "1.4",
+	Version        = "1.5",
 	Edition        = "Premium", -- "Premium" (main.lua) | "Free" (main_free.lua)
 	AllowInstaKill = true,      -- Automatically forced false in main_free.lua
 	BuildVerified  = BUILD_VERIFIED,
@@ -501,6 +501,36 @@ function SO.getUIState()
 		local ok, res = pcall(require, st)
 		if ok and type(res) == "table" then
 			SO._uiState = res
+			return res
+		end
+	end
+	return nil
+end
+
+function SO.getClientCombat()
+	if type(SO._clientCombat) == "table" then return SO._clientCombat end
+	local ps = LocalPlayer:FindFirstChild("PlayerScripts")
+	local cl = ps and ps:FindFirstChild("client")
+	local mod = cl and cl:FindFirstChild("combat")
+	if mod and mod:IsA("ModuleScript") then
+		local ok, res = pcall(require, mod)
+		if ok and type(res) == "table" then
+			SO._clientCombat = res
+			return res
+		end
+	end
+	return nil
+end
+
+function SO.getClientJutsus()
+	if type(SO._clientJutsus) == "table" then return SO._clientJutsus end
+	local ps = LocalPlayer:FindFirstChild("PlayerScripts")
+	local cl = ps and ps:FindFirstChild("client")
+	local mod = cl and cl:FindFirstChild("jutsus")
+	if mod and mod:IsA("ModuleScript") then
+		local ok, res = pcall(require, mod)
+		if ok and type(res) == "table" then
+			SO._clientJutsus = res
 			return res
 		end
 	end
