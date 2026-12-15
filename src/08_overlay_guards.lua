@@ -151,12 +151,14 @@ do
 				end
 			end
 
-			-- Camera FOV & Max Zoom Unlock
-			local cam = Workspace.CurrentCamera
-			if cam then
-				local targetFov = math.clamp(tonumber(S.player.fov) or 70, 50, 110)
-				if math.abs(cam.FieldOfView - targetFov) > 0.5 then
-					cam.FieldOfView = targetFov
+			-- Camera FOV (only when explicitly enabled so game speed_fx/Kuromu/SkillTree FOV never stutters) & Max Zoom Unlock
+			if S.player.customFov then
+				local cam = Workspace.CurrentCamera
+				if cam then
+					local targetFov = math.clamp(tonumber(S.player.fov) or 70, 50, 110)
+					if math.abs(cam.FieldOfView - targetFov) > 0.5 then
+						cam.FieldOfView = targetFov
+					end
 				end
 			end
 			if S.player.unlockZoom and LocalPlayer.CameraMaxZoomDistance < 400 then

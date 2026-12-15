@@ -466,7 +466,14 @@ do
 		gbL:AddToggle("CharAutoSub", { Text = "Auto Substitution (Escape Combo)", Default = S.player.autoSub, Tooltip = "Triggers Substitution when stunned or ragdolled (35s cooldown)", Callback = function(v) S.player.autoSub = v end })
 		gbL:AddToggle("CharAntiAfk", { Text = "Safe Anti-AFK", Default = S.player.antiAfk, Callback = function(v) S.player.antiAfk = v end })
 
-		gbR:AddSlider("CharFov", { Text = "Camera FOV", Default = S.player.fov, Min = 50, Max = 110, Rounding = 0, Callback = function(v) S.player.fov = v end })
+		local tgFov = gbR:AddToggle("CharCustomFov", {
+			Text = "Override Camera FOV", Default = S.player.customFov,
+			Tooltip = "Off by default so game sprint speed_fx, Kuromu and Skill Tree camera stay smooth",
+			Callback = function(v) S.player.customFov = v end,
+		})
+		local depFov = gbR:AddDependencyBox()
+		depFov:SetupDependencies({ { tgFov, true } })
+		depFov:AddSlider("CharFov", { Text = "Camera FOV", Default = S.player.fov, Min = 50, Max = 110, Rounding = 0, Callback = function(v) S.player.fov = v end })
 		gbR:AddToggle("CharUnlockZoom", { Text = "Unlock Max Zoom", Default = S.player.unlockZoom, Callback = function(v) S.player.unlockZoom = v end })
 		gbR:AddToggle("CharFullbright", { Text = "Fullbright", Default = S.player.fullbright, Callback = function(v) S.player.fullbright = v end })
 		gbR:AddToggle("CharNoFog", { Text = "No Fog", Default = S.player.noFog, Callback = function(v) S.player.noFog = v end })

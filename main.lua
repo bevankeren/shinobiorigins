@@ -220,7 +220,7 @@ end
 -- SHARED CLIENT CONTEXT & CONFIGURATION TABLE
 -- ============================================================================
 local ClientCtx = {
-	Version        = "1.2",
+	Version        = "1.3",
 	Edition        = "Premium", -- "Premium" (main.lua) | "Free" (main_free.lua)
 	AllowInstaKill = true,      -- Automatically forced false in main_free.lua
 	BuildVerified  = BUILD_VERIFIED,
@@ -336,6 +336,7 @@ local S = {
 		autoSub      = false, -- Auto Substitution (Blink substitute(Vector3), 35s CD) when stunned/ragdolled
 		idleChakra   = false,
 		antiAfk      = true,
+		customFov    = false,
 		fov          = 70,
 		unlockZoom   = true,
 		fullbright   = false,
@@ -2449,12 +2450,14 @@ do
 				end
 			end
 
-			-- Camera FOV & Max Zoom Unlock
-			local cam = Workspace.CurrentCamera
-			if cam then
-				local targetFov = math.clamp(tonumber(S.player.fov) or 70, 50, 110)
-				if math.abs(cam.FieldOfView - targetFov) > 0.5 then
-					cam.FieldOfView = targetFov
+			-- Camera FOV (only when explicitly enabled so game speed_fx/Kuromu/SkillTree FOV never stutters) & Max Zoom Unlock
+			if S.player.customFov then
+				local cam = Workspace.CurrentCamera
+				if cam then
+					local targetFov = math.clamp(tonumber(S.player.fov) or 70, 50, 110)
+					if math.abs(cam.FieldOfView - targetFov) > 0.5 then
+						cam.FieldOfView = targetFov
+					end
 				end
 			end
 			if S.player.unlockZoom and LocalPlayer.CameraMaxZoomDistance < 400 then
@@ -3525,7 +3528,14 @@ do
 		gbL:AddToggle("CharAutoSub", { Text = "Auto Substitution (Escape Combo)", Default = S.player.autoSub, Tooltip = "Triggers Substitution when stunned or ragdolled (35s cooldown)", Callback = function(v) S.player.autoSub = v end })
 		gbL:AddToggle("CharAntiAfk", { Text = "Safe Anti-AFK", Default = S.player.antiAfk, Callback = function(v) S.player.antiAfk = v end })
 
-		gbR:AddSlider("CharFov", { Text = "Camera FOV", Default = S.player.fov, Min = 50, Max = 110, Rounding = 0, Callback = function(v) S.player.fov = v end })
+		local tgFov = gbR:AddToggle("CharCustomFov", {
+			Text = "Override Camera FOV", Default = S.player.customFov,
+			Tooltip = "Off by default so game sprint speed_fx, Kuromu and Skill Tree camera stay smooth",
+			Callback = function(v) S.player.customFov = v end,
+		})
+		local depFov = gbR:AddDependencyBox()
+		depFov:SetupDependencies({ { tgFov, true } })
+		depFov:AddSlider("CharFov", { Text = "Camera FOV", Default = S.player.fov, Min = 50, Max = 110, Rounding = 0, Callback = function(v) S.player.fov = v end })
 		gbR:AddToggle("CharUnlockZoom", { Text = "Unlock Max Zoom", Default = S.player.unlockZoom, Callback = function(v) S.player.unlockZoom = v end })
 		gbR:AddToggle("CharFullbright", { Text = "Fullbright", Default = S.player.fullbright, Callback = function(v) S.player.fullbright = v end })
 		gbR:AddToggle("CharNoFog", { Text = "No Fog", Default = S.player.noFog, Callback = function(v) S.player.noFog = v end })

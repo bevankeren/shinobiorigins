@@ -220,7 +220,7 @@ end
 -- SHARED CLIENT CONTEXT & CONFIGURATION TABLE
 -- ============================================================================
 local ClientCtx = {
-	Version        = "1.2",
+	Version        = "1.3",
 	Edition        = "Premium", -- "Premium" (main.lua) | "Free" (main_free.lua)
 	AllowInstaKill = true,      -- Automatically forced false in main_free.lua
 	BuildVerified  = BUILD_VERIFIED,
@@ -336,6 +336,7 @@ local S = {
 		autoSub      = false, -- Auto Substitution (Blink substitute(Vector3), 35s CD) when stunned/ragdolled
 		idleChakra   = false,
 		antiAfk      = true,
+		customFov    = false,
 		fov          = 70,
 		unlockZoom   = true,
 		fullbright   = false,
